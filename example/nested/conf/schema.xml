@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Schema for the fictitious "manuals" sample core: a manual (root document) has sections (child documents),
+     and a section has chunks of text with a vector (grandchildren). Field names match
+     example/nested/data/manuals.avro; import it with IMPORT_NESTED_FIELDS=sections,sections.chunks.
+     Field names start over in a child document, so "id" is the key of the manual, of a section and of a chunk,
+     and a field declared here may belong to any of the three levels. -->
+<schema name="manuals" version="1.7">
+    <fields>
+        <field name="id" type="string" indexed="true" stored="true" required="true" />
+        <!-- Required for child documents. _root_ holds the id of the manual on every document of its block and
+             must have the uniqueKey's type; _nest_path_ holds the position, e.g. /sections#2/chunks#0. -->
+        <field name="_root_" type="string" indexed="true" stored="false" docValues="false" />
+        <field name="_nest_path_" type="_nest_path_" />
+
+        <!-- manual -->
+        <field name="title" type="string" indexed="true" stored="true" />
+        <field name="product" type="string" indexed="true" stored="true" />
+        <field name="published" type="date" indexed="true" stored="true" />
+
+        <!-- section (the Avro array "sections") -->
+        <field name="heading" type="string" indexed="true" stored="true" />
+        <field name="level" type="long" indexed="true" stored="true" />
+        <field name="page_start" type="long" indexed="true" stored="true" />
+
+        <!-- chunk (the Avro array "sections.chunks") -->
+        <field name="text" type="text_ja" indexed="true" stored="true" />
+        <field name="page" type="long" indexed="true" stored="true" />
+        <field name="embedding" type="knn_vector" indexed="true" stored="false" />
+    </fields>
+
+    <uniqueKey>id</uniqueKey>
+
+    <types>
+        <fieldType name="string" class="solr.StrField" sortMissingLast="true" />
+        <fieldType name="long" class="solr.LongPointField" sortMissingLast="true"/>
+        <fieldType name="date" class="solr.DatePointField" sortMissingLast="true"/>
+        <fieldType name="_nest_path_" class="solr.NestPathField" />
+        <!-- The dimension must match the vectors of the data (8 in the sample). -->
+        <fieldType name="knn_vector" class="solr.DenseVectorField" vectorDimension="8" similarityFunction="cosine" />
+        <fieldType name="text_ja" class="solr.TextField" positionIncrementGap="100">
+            <analyzer>
+                <tokenizer class="solr.JapaneseTokenizerFactory" mode="search" />
+                <filter class="solr.JapaneseBaseFormFilterFactory"/>
+                <filter class="solr.CJKWidthFilterFactory"/>
+                <filter class="solr.LowerCaseFilterFactory" />
+                <filter class="solr.JapaneseKatakanaStemFilterFactory" minimumLength="2"/>
+            </analyzer>
+        </fieldType>
+    </types>
+
+</schema>

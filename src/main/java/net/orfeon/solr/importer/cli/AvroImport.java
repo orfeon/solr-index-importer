@@ -31,6 +31,8 @@ import java.util.Locale;
  * IMPORT_THREADS sets the number of indexer threads (default: available processors), IMPORT_DEDUP=false
  * skips the per-document uniqueKey replacement when the input is known to have unique keys, and
  * IMPORT_UPDATE_CHAIN names the update chain to use (default: the core's default chain).
+ * IMPORT_NESTED_FIELDS lists the arrays of records that become child documents (default: none, everything is
+ * flattened), IMPORT_BUFFER_MB bounds the input read ahead of the indexer threads (default: 1/16 of the heap).
  */
 public final class AvroImport {
 
@@ -39,6 +41,8 @@ public final class AvroImport {
     private static final String THREADS_ENV = "IMPORT_THREADS";
     private static final String DEDUP_ENV = "IMPORT_DEDUP";
     private static final String UPDATE_CHAIN_ENV = "IMPORT_UPDATE_CHAIN";
+    private static final String NESTED_FIELDS_ENV = "IMPORT_NESTED_FIELDS";
+    private static final String BUFFER_MB_ENV = "IMPORT_BUFFER_MB";
 
     private static final Logger LOG = LoggerFactory.getLogger(AvroImport.class);
 
@@ -133,7 +137,7 @@ public final class AvroImport {
         final long commitStart = System.nanoTime();
         importer.commit(true, false);
         LOG.info("merged and committed {} documents into core {} in {} s (skipped {} invalid records)",
-                total, coreName, seconds(commitStart), importer.getSkipped());
+                total + importer.getChildDocuments(), coreName, seconds(commitStart), importer.getSkipped());
         LOG.info("index written to {}", core.getIndexDir());
         return total;
     }
@@ -165,7 +169,18 @@ public final class AvroImport {
         } catch (final NumberFormatException e) {
             throw new IllegalArgumentException(THREADS_ENV + " must be a positive integer", e);
         }
-        return new IndexImporter.Options(policy, threads, IndexImporter.Options.parseDedup(System.getenv(DEDUP_ENV)));
+        final long bufferBytes;
+        try {
+            bufferBytes = IndexImporter.Options.parseBufferMegabytes(System.getenv(BUFFER_MB_ENV));
+        } catch (final IllegalArgumentException e) {
+            throw new IllegalArgumentException(BUFFER_MB_ENV + " must be a positive integer (MiB)", e);
+        }
+        return new IndexImporter.Options(
+                policy,
+                threads,
+                IndexImporter.Options.parseDedup(System.getenv(DEDUP_ENV)),
+                IndexImporter.Options.parseNestedFields(System.getenv(NESTED_FIELDS_ENV)),
+                bufferBytes);
     }
 
     private static String seconds(final long startNanos) {

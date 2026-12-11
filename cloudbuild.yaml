@@ -2,45 +2,72 @@
 # See docs/cloud-build.md for setup and usage.
 #
 # Substitutions (override with --substitutions or on the trigger):
-#   _CORE_NAME     name of the Solr core
+#   _CORE_NAME     name of the Solr core (one core)
 #   _CONF_URI      gs:// directory holding the core's conf (schema.xml, solrconfig.xml, ...)
 #   _DATA_URI      gs:// directory (prefix) holding the Avro files
+#   _CORES_URI     several cores: gs:// directory holding one sub-directory per core, named after the core, each
+#                  with conf/, data/ and optionally import.env (settings of that core). When set, _CORE_NAME,
+#                  _CONF_URI and _DATA_URI are not used.
 #   _IMAGE         Artifact Registry image name without tag
 #   _SOLR_VERSION  tag of the official solr image
 #   _ON_INVALID    fail or skip: what to do with records that violate the schema
 #   _THREADS       indexer threads (empty: all processors of the build machine)
 #   _DEDUP         true or false: false skips the uniqueKey replacement for input known to have unique keys
 #   _UPDATE_CHAIN  update processor chain of solrconfig.xml to import through (empty: the core's default chain)
+#   _NESTED_FIELDS comma separated arrays of records to import as child documents (empty: flatten everything)
+#   _BUFFER_MB     bound, in MiB of input, of the records read ahead of the indexer threads (empty: 1/16 of the heap)
+#   _IMPORTER_JAR  https:// or gs:// location of a released importer jar (empty: build the jar from this source tree)
 substitutions:
   _CORE_NAME: books
   _CONF_URI: gs://YOUR_BUCKET/solr/books/conf
   _DATA_URI: gs://YOUR_BUCKET/solr/books/data
+  _CORES_URI: ""
   _IMAGE: asia-northeast1-docker.pkg.dev/${PROJECT_ID}/solr/books
   _SOLR_VERSION: "10.1.0"
   _ON_INVALID: fail
   _THREADS: ""
   _DEDUP: "true"
   _UPDATE_CHAIN: ""
+  _NESTED_FIELDS: ""
+  _BUFFER_MB: ""
+  _IMPORTER_JAR: ""
 
 steps:
-  # 1. Fetch the core configuration and the Avro files into the build context.
+  # 1. Fetch the core configuration and the Avro files into the build context, and a released jar when one is named.
   - id: fetch
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     entrypoint: bash
     args:
       - -ceu
       - |
-        mkdir -p build/conf build/data
-        gcloud storage cp --recursive "${_CONF_URI}/*" build/conf/
-        gcloud storage cp --recursive "${_DATA_URI}/*" build/data/
+        if [ -n "${_CORES_URI}" ]; then
+          mkdir -p build/cores
+          gcloud storage cp --recursive "${_CORES_URI}/*" build/cores/
+        else
+          mkdir -p build/conf build/data
+          gcloud storage cp --recursive "${_CONF_URI}/*" build/conf/
+          gcloud storage cp --recursive "${_DATA_URI}/*" build/data/
+        fi
+        case "${_IMPORTER_JAR}" in
+          "") ;;
+          gs://*) mkdir -p target && gcloud storage cp "${_IMPORTER_JAR}" target/solr-index-importer-release-full.jar ;;
+          *) mkdir -p target && curl --fail --silent --show-error --location --output target/solr-index-importer-release-full.jar "${_IMPORTER_JAR}" ;;
+        esac
         echo "build context:"
-        find build -type f | sort
+        find build target -type f 2>/dev/null | sort
 
-  # 2. Build the importer jar from this repository.
+  # 2. Build the importer jar from this repository, unless a released jar was fetched.
   - id: build-jar
     name: maven:3.9-eclipse-temurin-21
-    entrypoint: mvn
-    args: ["-q", "-B", "-DskipTests", "package"]
+    entrypoint: bash
+    args:
+      - -ceu
+      - |
+        if [ -n "${_IMPORTER_JAR}" ]; then
+          echo "using the released jar ${_IMPORTER_JAR}"
+        else
+          mvn -q -B -DskipTests package
+        fi
 
   # 3. Build the image. The index is built inside the Docker build (see Dockerfile).
   - id: build-image
@@ -53,6 +80,8 @@ steps:
       - --build-arg=THREADS=${_THREADS}
       - --build-arg=DEDUP=${_DEDUP}
       - --build-arg=UPDATE_CHAIN=${_UPDATE_CHAIN}
+      - --build-arg=NESTED_FIELDS=${_NESTED_FIELDS}
+      - --build-arg=BUFFER_MB=${_BUFFER_MB}
       - --tag=${_IMAGE}:${BUILD_ID}
       - --tag=${_IMAGE}:latest
       - .

@@ -79,6 +79,30 @@ public class RecordReadersTest {
         assertEquals(3L, records.get(3).get("value"));
     }
 
+    @Test
+    public void bytesReadAddUpToTheFileSize() throws IOException {
+        final File file = new File(folder.newFolder("count"), "data.avro");
+        writeAvro(file, 20_000);
+
+        try (final RecordReader reader = RecordReaders.open(file.getPath())) {
+            long previous = reader.getBytesRead();
+            assertTrue(previous > 0);
+            int records = 0;
+            while (reader.hasNext()) {
+                reader.next();
+                records++;
+                assertTrue(reader.getBytesRead() >= previous);
+                previous = reader.getBytesRead();
+                if (records == 1) {
+                    // The file is read block by block, not as a whole.
+                    assertTrue(previous < file.length() / 2);
+                }
+            }
+            assertEquals(20_000, records);
+            assertEquals(file.length(), reader.getBytesRead());
+        }
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void openRejectsUnsupportedExtension() throws IOException {
         final File file = new File(folder.newFolder("bad"), "data.parquet");
