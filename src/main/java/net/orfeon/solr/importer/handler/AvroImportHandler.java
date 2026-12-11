@@ -16,7 +16,10 @@ import java.util.List;
  * committed (with a new searcher, so they are visible when the request returns).
  * Optional parameters: onInvalid (fail or skip), threads (indexer threads, default: available processors),
  * dedup (false to add documents without replacing earlier ones with the same uniqueKey),
- * update.chain (the update chain to use, default: the core's default chain).
+ * update.chain (the update chain to use, default: the core's default chain),
+ * nestedFields (comma separated paths of the arrays of records that become child documents),
+ * bufferMB (bound of the input read ahead of the indexer threads, default: 1/16 of the heap).
+ * The response reports "documents" (records imported, i.e. root documents) and "childDocuments".
  * The core's autoCommit settings apply while importing, as for any update request.
  */
 public class AvroImportHandler extends RequestHandlerBase {
@@ -35,7 +38,9 @@ public class AvroImportHandler extends RequestHandlerBase {
         final IndexImporter.Options options = new IndexImporter.Options(
                 IndexImporter.InvalidRecordPolicy.parse(request.getParams().get("onInvalid")),
                 IndexImporter.Options.parseThreads(request.getParams().get("threads")),
-                IndexImporter.Options.parseDedup(request.getParams().get("dedup")));
+                IndexImporter.Options.parseDedup(request.getParams().get("dedup")),
+                IndexImporter.Options.parseNestedFields(request.getParams().get("nestedFields")),
+                IndexImporter.Options.parseBufferMegabytes(request.getParams().get("bufferMB")));
 
         final IndexImporter importer = new IndexImporter(request.getCore(), request.getParams(), options, false);
         final long count = importer.importFiles(files);
@@ -44,6 +49,7 @@ public class AvroImportHandler extends RequestHandlerBase {
         response.add("source", source);
         response.add("files", files.size());
         response.add("documents", count);
+        response.add("childDocuments", importer.getChildDocuments());
         response.add("skipped", importer.getSkipped());
     }
 

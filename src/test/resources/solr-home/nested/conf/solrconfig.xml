@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Core for the tests of child documents. Solr's default lock type (native), as for the items core. -->
+<config>
+    <luceneMatchVersion>10.4</luceneMatchVersion>
+    <dataDir>${solr.data.dir:}</dataDir>
+    <directoryFactory class="solr.NIOFSDirectoryFactory" name="DirectoryFactory"/>
+    <schemaFactory class="ClassicIndexSchemaFactory"/>
+    <updateHandler class="solr.DirectUpdateHandler2"/>
+    <requestHandler class="solr.SearchHandler" name="/select"/>
+    <requestHandler class="net.orfeon.solr.importer.handler.AvroImportHandler" name="/import/avro"/>
+</config>

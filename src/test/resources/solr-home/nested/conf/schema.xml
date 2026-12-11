@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Schema for the tests of child documents: manuals (root) with sections (children) with chunks (grandchildren).
+     Field names start over in a child document, so "id" is the key of the root and of every child. -->
+<schema name="nested" version="1.7">
+    <fields>
+        <field name="id" type="string" indexed="true" stored="true" required="true"/>
+        <!-- Both are needed for child documents: _root_ with the uniqueKey's type, _nest_path_ for the position in the tree. -->
+        <field name="_root_" type="string" indexed="true" stored="false" docValues="false"/>
+        <field name="_nest_path_" type="_nest_path_"/>
+        <field name="title" type="string" indexed="true" stored="true"/>
+        <field name="kind" type="string" indexed="true" stored="true"/>
+        <field name="heading" type="string" indexed="true" stored="true"/>
+        <field name="text" type="text" indexed="true" stored="true"/>
+        <field name="page" type="long" indexed="true" stored="true"/>
+        <field name="vector" type="knn" indexed="true" stored="true"/>
+        <field name="vector_sq" type="knn_sq" indexed="true" stored="false"/>
+        <!-- Where the heading of a section goes when "sections" is not a nested field and is flattened. -->
+        <field name="sections.heading" type="string" indexed="true" stored="true" multiValued="true"/>
+    </fields>
+    <uniqueKey>id</uniqueKey>
+    <types>
+        <fieldType name="string" class="solr.StrField"/>
+        <fieldType name="long" class="solr.LongPointField"/>
+        <fieldType name="text" class="solr.TextField">
+            <analyzer>
+                <tokenizer name="whitespace"/>
+            </analyzer>
+        </fieldType>
+        <fieldType name="_nest_path_" class="solr.NestPathField"/>
+        <fieldType name="knn" class="solr.DenseVectorField" vectorDimension="4" similarityFunction="cosine"/>
+        <fieldType name="knn_sq" class="solr.ScalarQuantizedDenseVectorField" vectorDimension="4" similarityFunction="cosine"/>
+    </types>
+</schema>

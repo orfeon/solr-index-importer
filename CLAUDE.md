@@ -12,7 +12,8 @@ build the index while building a Docker image and run that image as a read-only 
 ### Contract (do not widen it)
 
 - Input: Avro files at a local path (file or directory) or `gs://bucket/prefix`.
-- Output: the index directory of one core.
+- Output: the index directory of one core. One CLI run builds one core; several cores in one image are a matter
+  of packaging (`docker/build-index.sh` runs the CLI once per core). Do not teach the CLI about several cores.
 - Out of scope: connecting to BigQuery, relational databases or any other data source; extraction; incremental
   loading. Those belong to upstream pipelines (BigQuery `EXPORT DATA`, Dataflow). Do not propose connectors.
 - New input formats (e.g. Parquet) go into `source/` behind `RecordReaders`. Add Parquet only when actually
@@ -25,17 +26,28 @@ Everything lives under `net.orfeon.solr.importer`. There is deliberately no `uti
 | Package | Contents |
 | --- | --- |
 | `cli` | `Command` (dispatcher, jar main class), `AvroImport` (`importAvro <core> <source>`), `GenerateSchema` (`generateSchema <source> [core]`) |
-| `handler` | `AvroImportHandler`, RequestHandler variant; `path`, `onInvalid`, `threads`, `dedup`, `update.chain` request params |
-| `source` | `Sources` (list files / open streams for local and `gs://`), `RecordReader`, `AvroRecordReader`, `RecordReaders` (picks a reader by extension) |
-| `index` | `IndexImporter` (the import loop shared by CLI and handler, invalid-record policy; writes through the update chain) |
-| `convert` | `AvroToSolrDocumentConverter`, `AvroSchemas` (`unnestUnion`, `isNullable`) |
+| `handler` | `AvroImportHandler`, RequestHandler variant; `path`, `onInvalid`, `threads`, `dedup`, `update.chain`, `nestedFields`, `bufferMB` request params |
+| `source` | `Sources` (list files / open streams for local and `gs://`), `RecordReader` (records plus the input bytes read so far), `AvroRecordReader`, `RecordReaders` (picks a reader by extension) |
+| `index` | `IndexImporter` (the import loop shared by CLI and handler, invalid-record policy, byte budget of pending records; writes through the update chain) |
+| `convert` | `AvroToSolrDocumentConverter` (flattening, opt-in child documents), `AvroSchemas` (`unnestUnion`, `isNullable`) |
 | `schema` | `SchemaGenerator` (starting-point `schema.xml` from an Avro schema), `XmlDocuments` |
 | `storage` | `GcsStorage` (Cloud Storage JSON API over JDK `HttpClient`), `GoogleCredentials` (ADC-style credential resolution) |
 
 Other files:
 
-- `Dockerfile`: two-stage build. Stage 1 runs `importAvro` inside the official `solr` image against
-  `build/conf/` and `build/data/`; stage 2 copies only the Solr home into `/var/solr/data`.
+- `Dockerfile`: two-stage build. Stage 1 copies `build/` to `/build/in` and runs `docker/build-index.sh` inside
+  the official `solr` image; stage 2 copies only the Solr home into `/var/solr/data`.
+- `docker/build-index.sh`: lays out the Solr home and runs `importAvro` once per core. Two layouts of `build/`:
+  `conf/` + `data/` (one core, `CORE_NAME`) or `cores/<core>/{conf,data,import.env}` (several cores; `import.env`
+  holds `IMPORT_...=value` lines that override the build args for that core, unknown names fail the build). Both
+  layouts at once fail the build. While a core is imported it is the only one with a `core.properties`, so the
+  cores built before it are not loaded; the files are written for all cores at the end. `.gitattributes` keeps
+  the script at LF line endings (it runs in a Linux container, also when checked out on Windows).
+- `.github/workflows/release.yml`: on a tag `v<pom version>` builds, tests and publishes the full jar as a GitHub
+  release. `cloudbuild.yaml` uses such a jar instead of running Maven when `_IMPORTER_JAR` (https:// or gs://)
+  is set. The Dockerfile copies `target/solr-index-importer-*-full.jar`, so it does not name a version;
+  `build-index.sh` fails the build unless exactly one importer jar was copied (with two versions on the
+  classpath it is left to chance which one runs; `--build-arg IMPORTER_JAR=...` names one).
 - `docker/solr.xml`: generic solr.xml baked into the image. It uses Solr 10's property names
   (`solr.security.allow.urls`, `solr.security.allow.paths`); Solr 9's `solr.allowUrls` is not read. Hybrid search
   (`CombinedQuerySearchHandler`, RRF) issues a `shards` request to the node itself even in user-managed mode, so it
@@ -46,18 +58,52 @@ Other files:
   Solr's jars bring log4j2 but no configuration is on the classpath.
 - `cloudbuild.yaml` + `docs/cloud-build.md`: fetch conf and Avro from GCS, build the jar, build and push the image.
 - `example/`: a fictitious, self-contained sample. `conf/` is the `books` core configuration,
-  `data/books.avro` holds 1,000 generated records of made-up books, `SampleData.java` regenerates that file
-  (deterministic). Nothing in `example/` refers to real data, companies or projects; keep it that way.
+  `data/books.avro` holds 1,000 generated records of made-up books. `nested/` is the `manuals` core with child
+  documents: `nested/conf/`, `nested/data/manuals.avro` (100 made-up manuals, 1,474 sections and chunks,
+  8-dimensional random vectors as `array<double>`) and `nested/import.env`. `SampleData.java` regenerates both
+  files (the records are deterministic; the bytes are not, because Avro writes a random sync marker, so do not
+  regenerate a committed file without need). Nothing in `example/` refers to real data, companies or projects;
+  keep it that way.
 - `build/`: staging directory for Docker builds (ignored).
 
 ## Mapping rules (behaviour that tests pin down)
 
 - Nested records are flattened into the parent document with `parent.child` field names; arrays become
-  multi-valued fields (an array of records yields one multi-valued field per leaf). The converter produces no
-  Solr child documents. Consequently multi-valued `DenseVectorField`s (Solr 10.1 nested vectors) are not supported
-  yet: `array<array<float>>` is flattened into one list and fails the dimension check. Since the import goes
-  through the update chain, supporting them means emitting one value per inner array; Solr's
-  `NestedUpdateProcessorFactory` (always run before `RunUpdateProcessor`) turns those into child documents.
+  multi-valued fields (an array of records yields one multi-valued field per leaf). This is the default and
+  must stay so: without nested fields the converter produces no Solr child documents.
+- Child documents are opt-in: `IMPORT_NESTED_FIELDS` (CLI env), `nestedFields` (handler), `NESTED_FIELDS`
+  (Docker), `_NESTED_FIELDS` (Cloud Build), per core `import.env`. The value lists arrays of records by their
+  dotted Avro path from the top-level record (`sections,sections.chunks`); each level is named on its own.
+  Rules that tests pin down (`AvroToSolrDocumentConverterTest`, `NestedImportTest`):
+  - Each record of a named array is one child `SolrInputDocument` under the Avro field name; Solr's
+    `NestedUpdateProcessorFactory` (always run before `RunUpdateProcessor`) fills `_root_` and `_nest_path_`.
+    Field names start over inside a child (`text`, not `sections.chunks.text`) and the schema-field filter is
+    applied to that name. Null and empty arrays attach nothing.
+  - Children are always attached as one list, also a single child. With a lone document value Solr writes
+    `_nest_path_` without a number (`/sections#`) and `[child]` returns a document instead of a list.
+  - A named array inside a flattened array of records is attached to the enclosing document under its dotted
+    name (`sections.chunks`, with `sections` not named).
+  - The import fails before reading anything when the schema lacks `_root_` (`isUsableForChildDocs`) or
+    `_nest_path_`: Solr would reject every record one by one, which under `skip` is an import of nothing that
+    "succeeds". It fails when a file is opened if a name is not an array of records in that file's Avro schema
+    (a misspelled name would otherwise be flattened without notice).
+  - A record is one block: `overwrite` replaces by `_root_` (the old root with all its children), `skip` skips
+    the whole record and counts it once, and Solr's error names the child (`[doc=<child id>]`).
+  - A child without a `uniqueKey` value gets `<parent id>/<field>#<n>` from Solr.
+  - Counts: `importFiles` returns records (root documents), `getChildDocuments()` the rest; the log says
+    `N root documents and M child documents` and rates count every document. Invalid records are logged
+    abbreviated to 2,000 characters (a record with children can be megabytes).
+  - Not supported: single nested records as children, and multi-valued `DenseVectorField`s
+    (`array<array<float>>` is flattened into one list and fails the dimension check).
+- Facts about querying such an index, verified on Solr 10.1.0 (they belong to the consumer, but tests and docs
+  rely on them): block join and `{!knn ... childrenOf=$roots parents.preFilter=...}` work on grandchildren with
+  `$roots` = `*:* -_nest_path_:*`; `fl=id,[child]` returns no children, the nested field names must be in `fl`
+  (or `*`), and `[child]` returns 10 children unless `limit` is given. A kNN test must not make an isolated
+  outlier vector the expected hit: after the forced merge the search runs on the HNSW graph and did not find
+  one in a throwaway check (random directions in a few dimensions are found before and after the merge).
+- Vectors may be `array<float>` or `array<double>` (BigQuery has only FLOAT64): the values reach
+  `DenseVectorField` / `ScalarQuantizedDenseVectorField` as boxed numbers and both accept them (pinned by
+  `NestedImportTest`).
 - Only fields declared explicitly in the core's schema are imported (dynamic fields are not matched). The
   filter applies to leaf fields; nested records are always descended into.
 - Null values are omitted, never defaulted to `""` or `0`.
@@ -102,6 +148,17 @@ Other files:
   to the core's `IndexWriter`. `threads` comes from
   `IMPORT_THREADS` / handler `threads` / Docker `THREADS` / Cloud Build `_THREADS`, default
   `availableProcessors()`. `threads=1` runs the old sequential loop (deterministic order).
+- Pending records (queued or being indexed) are bounded twice: by count (the queue holds `threads * 4` batches)
+  and by input bytes, `IMPORT_BUFFER_MB` / handler `bufferMB` / Docker `BUFFER_MB` / Cloud Build `_BUFFER_MB`,
+  default 1/16 of the maximum heap (at least 16 MiB). The bytes are those read from the file
+  (`RecordReader.getBytesRead()`, a counting stream under the Avro decoder), so the bound costs nothing per
+  record, but it is in file bytes: on the heap the records take a multiple (compression, and Avro 1.12.2's
+  `GenericDatumReader` yields `GenericData.Array` with one boxed `Double`/`Float` per element, about 20 bytes
+  for an 8-byte double). Hence the conservative default. A batch is closed at 256 records or at
+  `buffer / (threads * 4)` bytes. A batch is admitted while less than the budget is pending, whatever its size
+  (the bound is overshot by at most one batch); requiring it to fit would starve a record larger than the budget.
+  For flat records the count bound is reached first and nothing changes; the byte bound exists for records with
+  thousands of child documents, where 256 records can be gigabytes.
 - Failures are recorded in an `AtomicReference` and every thread polls it; nothing blocks forever on the queue.
 - `AvroImport` sets `NoMergePolicy` on the core's `IndexWriter` (a live setting) while importing, restores the
   configured policy and then commits with `optimize`, `maxOptimizeSegments=1`, `openSearcher=false` (the update
@@ -114,6 +171,32 @@ Other files:
   `ConcurrentMergeScheduler` thread counts did not shorten the final merge, so it is not configured.
 - `example/SampleData.java <file> <count>` generates a larger data set for measurements
   (`build/data/books.avro 500000` was used above; `build/` is ignored).
+  `example/SampleData.java manuals <file> <count> <dimension> <chunkChars> <children>` generates nested records
+  with vectors; manual number 1000, 3500, ... has 50 times the average number of children.
+- Measured 2026-12-11 with child documents and vectors: `manuals <file> 5000 512 900 60` (5,000 roots, 321,206
+  child documents of which about 285k are chunks with a 512-dimensional `array<double>` vector and 900
+  characters of text, two roots with about 3,150 children; 1.47 GB snappy Avro), `example/nested/conf` with
+  `vectorDimension="512"` (plain `DenseVectorField`, default HNSW parameters, `ramBufferSizeMB` 512), in a
+  `solr:10.1.0` container started with `--cpus=8 --memory=8g` (Docker Desktop on Windows; data and index on the
+  container's file system), the Dockerfile's JVM options (maximum heap 5.6 GB, hence a default buffer of 319 MiB),
+  8 threads, dedup=true:
+
+  | run | indexing | merge + commit | heap | result |
+  | --- | --- | --- | --- | --- |
+  | default settings, nothing else running | 61.7 s (5,289 docs/s) | 400.7 s | 4.8 GB used at most before a GC | 956 MB index |
+  | default settings, other measurements running on the host | 68.1 s (4,792 docs/s) | 484.5 s | 1.8 GB live after each of the two full GCs while indexing, 5.0 GB used at most; the merge hardly allocates | same |
+  | `IMPORT_BUFFER_MB=1000000` (byte bound off = the loop before 2026-12-11) | - | - | 147 full GCs | `OutOfMemoryError` in the reader after 129 s, rolled back |
+
+  docs/s counts child documents. The count bound alone (8 threads: 32 queued batches of 256 records = 8,192
+  records) holds all 5,000 records, about 3.7 GB of boxed vectors plus text, next to Lucene's 512 MB buffer.
+  The final merge dominates: `forceMerge(1)` rebuilds the HNSW graph on one thread, and Solr 10.1.0's
+  `DenseVectorField` has no setting for concurrent graph merging (its options are `hnswMaxConnections` /
+  `hnswBeamWidth` and the cuVS ones). Not measured: quantized field types, other HNSW parameters, Cloud Build's
+  `E2_HIGHCPU_8` itself, and whether an index of several segments would be acceptable instead of the final merge.
+- The byte bound does not slow flat imports: against the commit before it (`69717df`), same setup as the
+  2026-11-04 measurements (500,000 flat records, local Windows JVM, 16 cores, medians of 5 interleaved runs, the
+  container measurement above running at the same time): dedup=true 125k vs 132k docs/s, whole process 13.0 vs
+  12.9 s; dedup=false 145k vs 148k docs/s, 11.0 vs 10.7 s. The differences are within the run-to-run spread.
 - Measured 2026-11-04 before switching the write path from a separate `IndexWriter` (opened next to the core's,
   with `lockType none`) to the core's update processor chain (Solr 10.1.0, same 500,000 records, `example/conf`
   without `updateLog`/`autoCommit`, local Windows JVM with the Dockerfile's JVM options, 16 cores; medians of 5
@@ -147,13 +230,17 @@ mvn package                  # compiles, runs the tests, produces target/solr-in
 mvn -q -B clean package      # what CI-like checks should run
 ```
 
-Tests are JUnit 4 (`src/test/java`), 38 as of 2026-11-05. `GcsStorageTest` uses the JDK `HttpServer` as a
+Tests are JUnit 4 (`src/test/java`), 64 as of 2026-12-11. `GcsStorageTest` uses the JDK `HttpServer` as a
 fake token endpoint / storage API; no network access is needed. Keep it that way.
-`IndexImporterTest` and `AvroImportTest` load real cores in-process (`provided` Solr jars are on the test
-classpath): the `items` core in `src/test/resources/solr-home` (a 2-dimensional `vector` field, extra
+`IndexImporterTest`, `NestedImportTest` and `AvroImportTest` load real cores in-process (`provided` Solr jars are
+on the test classpath): the `items` core in `src/test/resources/solr-home` (a 2-dimensional `vector` field, extra
 `with-origin` and `server-error` update chains, an `autoCommit` that never fires within a test run, the import
-handler at `/import/avro`) and the `example/conf` `books` core with `example/data/books.avro`. Both use Solr's
+handler at `/import/avro`), the `nested` core next to it (`_root_`, `_nest_path_`, 4-dimensional `vector` and
+scalar quantized `vector_sq`; queried through `EmbeddedSolrServer` with block join, `[child]` and nested kNN),
+and the `example/conf` `books` and `example/nested/conf` `manuals` cores with their sample data. All use Solr's
 default `native` lock; keep it that way so that a regression to a second writer shows up.
+The `items` schema has no `_root_` on purpose: it pins the flat behaviour and the up-front rejection of nested
+fields. Tests of child documents go to the `nested` core.
 
 Running the CLI outside the Solr image needs Solr's jars and `slf4j-api` on the classpath; `generateSchema`
 only needs `slf4j-api` (Avro requires it):
@@ -173,10 +260,26 @@ docker run --rm -p 8983:8983 solr-books
 curl "http://localhost:8983/solr/books/select?q=*:*&rows=0"     # expect numFound 1000 with the sample data
 ```
 
-To regenerate the sample data after changing `example/SampleData.java`:
+The same with two cores (verified 2026-12-11 with `solr:10.1.0`: `books` 1000, `manuals` 1574 = 100 roots + 1474
+children, block join and nested kNN on `manuals`; a cross-core `{!join fromIndex=...}` was verified with two
+cores holding the books data, since the two samples share no key). `build/` must not hold `conf/` or `data/`
+next to `cores/`, so use an empty `build/` or another build context:
+
+```shell
+mkdir -p build/cores/books/data build/cores/manuals/data
+cp -r example/conf build/cores/books/conf && cp example/data/books.avro build/cores/books/data/
+cp -r example/nested/conf build/cores/manuals/conf && cp example/nested/data/manuals.avro build/cores/manuals/data/
+cp example/nested/import.env build/cores/manuals/
+docker build -t solr-library . && docker run --rm -p 8983:8983 solr-library
+curl "http://localhost:8983/solr/manuals/select?q=*:*&rows=0"   # expect numFound 1574
+```
+
+To regenerate the sample data after changing `example/SampleData.java` (`manuals` as the first argument writes
+`example/nested/data/manuals.avro`; `AvroImportTest` pins its 100 records and 1,474 child documents):
 
 ```shell
 java -cp "target/solr-index-importer-0.1-full.jar;%USERPROFILE%\.m2\repository\org\slf4j\slf4j-api\2.0.20\slf4j-api-2.0.20.jar" example/SampleData.java
+java -cp "target/solr-index-importer-0.1-full.jar;%USERPROFILE%\.m2\repository\org\slf4j\slf4j-api\2.0.20\slf4j-api-2.0.20.jar" example/SampleData.java manuals
 ```
 
 ## Dependency rules (learned the hard way)
@@ -226,7 +329,13 @@ java -cp "target/solr-index-importer-0.1-full.jar;%USERPROFILE%\.m2\repository\o
 
 ## Not verified yet
 
-- Running `cloudbuild.yaml` on Cloud Build (the fetch step with `gcloud storage cp`, the Maven step).
+- Running `cloudbuild.yaml` on Cloud Build (the fetch step with `gcloud storage cp`, the Maven step), including
+  what was added on 2026-12-11: the `_CORES_URI` layout (that `gcloud storage cp --recursive "<prefix>/*"
+  build/cores/` yields `build/cores/<core>/...`), and `_IMPORTER_JAR` (`curl` in the `cloud-sdk:slim` image, the
+  skipped Maven step). The Docker side of both was verified locally.
+- `.github/workflows/release.yml` has never run (no tag has been pushed since it was added).
+- `generateSchema` knows nothing about nested fields: it prints the flattened `parent.child` fields. A schema for
+  child documents is written by hand (see `example/nested/conf/schema.xml`).
 - `GoogleCredentials` against a real metadata server; the file-based flows were verified against a real bucket
   with `gcloud` user credentials.
 - Hybrid search (a `shards` request from the node to itself) on Cloud Run; it was verified with the Docker image
