@@ -112,7 +112,9 @@ public class IndexImporter {
 
         public static final Options DEFAULT = new Options(InvalidRecordPolicy.FAIL, defaultThreads(), true);
 
-        private static final Pattern NESTED_FIELD = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
+        // Avro's Java library accepts any letter or digit in a name (Character.isLetter / isLetterOrDigit), not only
+        // the ASCII ones of the specification, so files with such field names exist and can be read.
+        private static final Pattern NESTED_FIELD = Pattern.compile("[\\p{L}_][\\p{L}\\p{Nd}_]*(\\.[\\p{L}_][\\p{L}\\p{Nd}_]*)*");
         private static final long MEGABYTE = 1024L * 1024L;
         private static final long MIN_DEFAULT_BUFFER_BYTES = 16 * MEGABYTE;
         private static final int DEFAULT_BUFFER_HEAP_FRACTION = 16;

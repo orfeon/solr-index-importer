@@ -48,10 +48,14 @@ public class IndexImporterOptionsTest {
         assertEquals(Set.of(), IndexImporter.Options.parseNestedFields(null));
         assertEquals(Set.of(), IndexImporter.Options.parseNestedFields(" , "));
         assertEquals(Set.of("sections", "sections.chunks"), IndexImporter.Options.parseNestedFields(" sections ,sections.chunks,"));
-        for (final String path : new String[] {"sections.", ".chunks", "a..b", "a b", "a/b"}) {
+        for (final String path : new String[] {"sections.", ".chunks", "a..b", "a b", "a/b", "1a"}) {
             assertThrows(path, IllegalArgumentException.class, () -> new IndexImporter.Options(
                     IndexImporter.InvalidRecordPolicy.FAIL, 1, true, Set.of(path), 1024));
         }
+        // Avro's Java library accepts letters and digits beyond ASCII in field names, so such paths are valid.
+        final String unicode = "章.節_2";
+        assertEquals(Set.of(unicode), new IndexImporter.Options(
+                IndexImporter.InvalidRecordPolicy.FAIL, 1, true, Set.of(unicode), 1024).nestedFields());
     }
 
     @Test

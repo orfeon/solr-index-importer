@@ -24,7 +24,8 @@
 #                 (default: none, nested records are flattened)
 #   BUFFER_MB     bound, in MiB of input, of the records read ahead of the indexer threads (default: 1/16 of the heap)
 #   IMPORT_JAVA_OPTS  JVM options of the import step (default: 70% of the container memory as heap, parallel GC)
-#   IMPORTER_JAR  the importer jar in the build context (default: the one under target/)
+#   IMPORTER_JAR  the importer jar in the build context (default: the one under target/; the build fails when
+#                 several versions are there, name one of them then)
 ARG SOLR_VERSION=10.1.0
 
 # ---- stage 1: build the index ------------------------------------------------

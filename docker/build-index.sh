@@ -26,6 +26,18 @@ fail() {
   exit 1
 }
 
+# The Dockerfile copies the importer jar by a pattern (target/solr-index-importer-*-full.jar), which also matches
+# an older version left under target/. With two versions on the classpath it is left to chance which one runs.
+jars=()
+for jar in /build/lib/*.jar; do
+  if [ -f "$jar" ]; then
+    jars+=("${jar##*/}")
+  fi
+done
+if [ ${#jars[@]} -ne 1 ]; then
+  fail "expected one importer jar in the build context, found ${#jars[@]}: ${jars[*]:-none}; remove the others or name one with --build-arg IMPORTER_JAR=..."
+fi
+
 # import_core <core> <conf dir> <data dir> [import.env]
 import_core() {
   local core=$1 conf=$2 data=$3 env_file=${4:-}

@@ -45,7 +45,9 @@ Other files:
   the script at LF line endings (it runs in a Linux container, also when checked out on Windows).
 - `.github/workflows/release.yml`: on a tag `v<pom version>` builds, tests and publishes the full jar as a GitHub
   release. `cloudbuild.yaml` uses such a jar instead of running Maven when `_IMPORTER_JAR` (https:// or gs://)
-  is set. The Dockerfile copies `target/solr-index-importer-*-full.jar`, so it does not name a version.
+  is set. The Dockerfile copies `target/solr-index-importer-*-full.jar`, so it does not name a version;
+  `build-index.sh` fails the build unless exactly one importer jar was copied (with two versions on the
+  classpath it is left to chance which one runs; `--build-arg IMPORTER_JAR=...` names one).
 - `docker/solr.xml`: generic solr.xml baked into the image. It uses Solr 10's property names
   (`solr.security.allow.urls`, `solr.security.allow.paths`); Solr 9's `solr.allowUrls` is not read. Hybrid search
   (`CombinedQuerySearchHandler`, RRF) issues a `shards` request to the node itself even in user-managed mode, so it
